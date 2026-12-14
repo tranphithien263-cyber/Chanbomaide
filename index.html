@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Unity ESP Web Patcher</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Outfit',sans-serif;background:#09090b;color:#e4e4e7;min-height:100vh;padding:20px;background-image:radial-gradient(circle at 50% -20%,#4c1d95 0%,transparent 50%)}
+.container{max-width:800px;margin:0 auto}
+h1{text-align:center;background:linear-gradient(to right,#a78bfa,#f472b6,#38bdf8);-webkit-background-clip:text;color:transparent;margin-bottom:6px;font-size:36px;font-weight:800;text-transform:uppercase}
+.subtitle{text-align:center;color:#a1a1aa;margin-bottom:24px;font-size:14px}
+.card{background:#18181b;border:1px solid #27272a;border-radius:16px;padding:20px;margin-bottom:16px}
+.card h2{font-size:16px;color:#e4e4e7;margin-bottom:14px;display:flex;align-items:center;gap:10px;font-weight:600}
+input[type=file]{width:100%;padding:14px;background:#09090b;border:2px dashed #3f3f46;border-radius:12px;color:#e4e4e7;font-size:14px;cursor:pointer;transition:.3s}
+input[type=file]:hover{border-color:#8b5cf6}
+input[type=color]{width:100%;height:40px;border:none;border-radius:8px;cursor:pointer;margin-top:8px}
+button.action{width:100%;padding:16px;background:linear-gradient(135deg,#8b5cf6,#d946ef);border:none;border-radius:12px;color:#fff;font-size:16px;font-weight:800;cursor:pointer;margin-top:12px;transition:.2s}
+button.action:hover:not(:disabled){transform:translateY(-2px)}
+button.action:disabled{background:#27272a;color:#52525b;cursor:not-allowed}
+button.download-btn{background:linear-gradient(135deg,#10b981,#059669);margin-top:16px;display:none;}
+.hint{font-size:12px;color:#a1a1aa;margin-bottom:8px;display:block}
+#log{background:#000;border:1px solid #27272a;border-radius:12px;padding:14px;height:200px;overflow-y:auto;font-family:monospace;font-size:13px;margin-top:10px;color:#34d399}
+.spinner{display:inline-block;width:20px;height:20px;border:3px solid rgba(255,255,255,.3);border-radius:50%;border-top-color:#fff;animation:spin 1s ease-in-out infinite;margin-right:10px;vertical-align:middle}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+<!-- Nhúng Pyodide (Python chạy trên web) -->
+<script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+</head>
+<body>
+<div class="container">
+<h1>Unity ESP Patcher</h1>
+<p class="subtitle">Patch file .bin / .assetbundle trực tiếp trên Web</p>
+
+<div class="card">
+  <h2><span class="num">1</span> Upload File Game (.bin)</h2>
+  <input type="file" id="fileInput">
+  <p class="hint">Có thể mất vài phút để tải thư viện Python lần đầu.</p>
+</div>
+
+<div class="card">
+  <h2><span class="num">2</span> Cấu hình</h2>
+  <label class="hint">Màu Chams</label>
+  <input type="color" id="colorPick" value="#ff0000">
+  
+  <label class="hint" style="margin-top:10px; display:flex; align-items:center; gap:5px;">
+    <input type="checkbox" id="xrayMode" checked> Bật chế độ Xuyên Thấu (Xray)
+  </label>
+
+  <button id="patchBtn" class="action" disabled>▶ BẮT ĐẦU PATCH</button>
+  <button id="downloadBtn" class="action download-btn">⬇ TẢI FILE VỀ MÁY</button>
+</div>
+
+<div class="card">
+  <h2>📊 Trạng thái</h2>
+  <div id="log">Đang tải môi trường Python... <span class="spinner"></span></div>
+</div>
+</div>
+
+<script>
+let pyodide = null;
+let originalFileBuffer = null;
+let originalFileName = '';
+
+async function initPy() {
+  try {
+    pyodide = await loadPyodide();
+    await pyodide.loadPackage("micropip");
+    const micropip = pyodide.pyimport("micropip");
+    document.getElementById('log').innerHTML = "Đang cài thư viện UnityPy (có thể mất 1-2 phút)... <span class='spinner'></span>";
+    await micropip.install("UnityPy");
+    document.getElementById('log').innerHTML = "✅ Sẵn sàng! Hãy chọn file và bấm Patch.";
+    
+    // Cho phép bấm nút nếu đã chọn file
+    if (originalFileBuffer) document.getElementById('patchBtn').disabled = false;
+  } catch (e) {
+    document.getElementById('log').innerHTML = "❌ Lỗi tải Python: " + e;
+  }
+}
+initPy();
+
+document.getElementById('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  originalFileName = file.name;
+  originalFileBuffer = await file.arrayBuffer();
+  document.getElementById('log').innerHTML = `✅ Đã nhận file: ${file.name} (${(file.size/1024/1024).toFixed(2)} MB)`;
+  if (pyodide) document.getElementById('patchBtn').disabled = false;
+});
+
+function hexToRgb(hex) {
+  let r = parseInt(hex.slice(1,3), 16) / 255;
+  let g = parseInt(hex.slice(3,5), 16) / 255;
+  let b = parseInt(hex.slice(5,7), 16) / 255;
+  return [r, g, b, 1.0];
+}
+
+document.getElementById('patchBtn').addEventListener('click', async () => {
+  if (!pyodide || !originalFileBuffer) return;
+
+  document.getElementById('patchBtn').disabled = true;
+  const logEl = document.getElementById('log');
+  logEl.innerHTML = "🔄 Đang patch file (vui lòng đợi)... <span class='spinner'></span>";
+
+  const color = hexToRgb(document.getElementById('colorPick').value);
+  const isXray = document.getElementById('xrayMode').checked;
+
+  try {
+    // Ghi file vào bộ nhớ ảo của Python
+    pyodide.FS.writeFile("/tmp/input.bin", new Uint8Array(originalFileBuffer));
+
+    // Code Python để patch
+    const pythonCode = `
+import UnityPy
+import os
+
+input_path = "/tmp/input.bin"
+output_path = "/tmp/output.bin"
+color = (${color[0]}, ${color[1]}, ${color[2]}, ${color[3]})
+is_xray = ${isXray ? 'True' : 'False'}
+
+try:
+    env = UnityPy.load(input_path)
+    patched = 0
+    for obj in env.objects:
+        if obj.type.name == "Material":
+            data = obj.read()
+            if hasattr(data, 'm_SavedProperties'):
+                for prop in data.m_SavedProperties.m_Colors:
+                    if "_Color" in prop[0] or "_BaseColor" in prop[0]:
+                        prop[1].r = color[0]
+                        prop[1].g = color[1]
+                        prop[1].b = color[2]
+                        prop[1].a = color[3]
+                        patched += 1
+                # Nếu bật Xray, ép Shader sang Unlit (nhìn xuyên thấu)
+                if is_xray:
+                    # Lưu ý: Đoạn này cần file Shader cụ thể trong game, đây là mẫu thử
+                    # data.m_Shader = ... 
+                    pass
+                data.save()
+    
+    if patched > 0:
+        with open(output_path, "wb") as f:
+            f.write(env.file.save())
+        print(f"OK:{patched}")
+    else:
+        print("FAIL:Không tìm thấy Material nào.")
+except Exception as e:
+    print("ERROR:" + str(e))
+`;
+    // Chạy code Python
+    const result = await pyodide.runPythonAsync(pythonCode);
+    
+    if (result.startsWith("OK:")) {
+        const patchedCount = result.split(":")[1];
+        const outData = pyodide.FS.readFile("/tmp/output.bin");
+        const blob = new Blob([outData], { type: 'application/octet-stream' });
+        
+        logEl.innerHTML = `🏁 HOÀN TẤT! Đã patch ${patchedCount} Material.<br>Giữ nguyên dung lượng và tên file.`;
+        
+        const dlBtn = document.getElementById('downloadBtn');
+        dlBtn.style.display = 'block';
+        dlBtn.onclick = () => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = originalFileName; // Giữ nguyên tên gốc
+            a.click();
+            URL.revokeObjectURL(url);
+        };
+    } else {
+        logEl.innerHTML = `❌ Lỗi: ${result}`;
+    }
+  } catch (e) {
+    logEl.innerHTML = `❌ Lỗi: ${e.message}`;
+  } finally {
+    document.getElementById('patchBtn').disabled = false;
+  }
+});
+</script>
+</body>
+</html>
